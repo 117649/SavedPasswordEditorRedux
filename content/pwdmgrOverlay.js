@@ -45,9 +45,9 @@ async function showPasswords() {
   if (!checkPasswordsShowing()) {
     let togglePasswords = document.getElementById("togglePasswords");
 
-    if (togglePasswords &&
+    if (togglePasswords && !togglePasswords.hidden &&
       (!spEditor.prefs.getBoolPref("force_prompt_for_masterPassword")
-        || await masterPasswordLogin(() => true))) {
+        || await masterPasswordLogin(() => true)) && LoginOperations.canRevealPasswords()) {
       // if (window.hasOwnProperty("showingPasswords"))
         showingPasswords = true;
 

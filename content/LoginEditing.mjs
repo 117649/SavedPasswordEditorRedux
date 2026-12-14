@@ -23,6 +23,7 @@ export const LoginEditor = {
 };
 
 export const LoginOperations = {
+  canRevealPasswords() { return Services.policies?.isAllowed("passwordReveal") !== false; },
   findForForm({ hostname, formSubmitURL }) {
     return Services.logins.searchLoginsAsync({ origin: hostname, formActionOrigin: formSubmitURL, httpRealm: null });
   },

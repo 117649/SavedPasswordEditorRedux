@@ -424,7 +424,8 @@ async function DeleteAllSignons() {
 }
 
 async function TogglePasswordVisible() {
-  if (showingPasswords || (await masterPasswordLogin(AskUserShowPasswords))) {
+  if (showingPasswords || (!togglePasswordsButton.hidden && await masterPasswordLogin(AskUserShowPasswords) &&
+      LoginOperations.canRevealPasswords())) {
     showingPasswords = !showingPasswords;
     togglePasswordsButton.label = showingPasswords ? "Hide Passwords" : "Show Passwords";
     togglePasswordsButton.accessKey = "P";

@@ -18,6 +18,7 @@
 
 "use strict";
 
+const { LoginOperations } = ChromeUtils.importESModule("chrome://savedpasswordeditor/content/LoginEditing.mjs");
 const $ = aEl => document.getElementById(aEl);
 
 const Cc = Components.classes,
@@ -126,38 +127,12 @@ async function afterLoadHandler () {
   var pwdShownInSPWin = window.arguments[2];
   var alwaysShowPwds = prefs.getBoolPref("always_show_passwords");
   var showpwd = prefs.getIntPref("showpassword");
-  var pwdField = $("password_text");
-  var showpwdButton = $("showPassword_btn");
-  var hidepwdButton = $("hidePassword_btn");
-
-  if (alwaysShowPwds && (pwdShownInSPWin || (haveOldSignon ? await login() : true)))
-    pwdCurHidden = false;
-  else switch (showpwd) {
-  case 0:
-    pwdCurHidden = true;
-    break;
-  case 1:
-    if (pwdShownInSPWin || (haveOldSignon ? await login() : true))
-      pwdCurHidden = false;
-    break;
-  case 2:
-    if (!pwdCurHidden && !pwdShownInSPWin
-        && (haveOldSignon ? !(await login()) : false))
-      pwdCurHidden = true;
-    break;
-  case 3:
-    pwdCurHidden = !pwdShownInSPWin;
-    break;
-  }
-  if (!pwdCurHidden) pwdField.removeAttribute("type");
-
-  if (pwdField.hasAttribute("type") && pwdField.type == "password") {
-    showpwdButton.hidden = false;
-    hidepwdButton.hidden = true;
-  } else {
-    showpwdButton.hidden = true;
-    hidepwdButton.hidden = false;
-  }
+  if (!LoginOperations.canRevealPasswords()) return setPasswordVisible(false);
+  if (alwaysShowPwds || showpwd == 1 || (showpwd == 2 && !pwdCurHidden))
+    pwdCurHidden = !pwdShownInSPWin && haveOldSignon && !(await login());
+  else
+    pwdCurHidden = showpwd != 3 || !pwdShownInSPWin;
+  setPasswordVisible(!pwdCurHidden && LoginOperations.canRevealPasswords());
 }
 
 function intersectSignonProps (aSignons) {
@@ -210,25 +185,20 @@ function handle_typeSelect () {
   }
 }
 
-async function togglePasswordView () {
-  var focusTarget;
-  var pwdField = $("password_text");
-  var showpwdButton = $("showPassword_btn");
-  var hidepwdButton = $("hidePassword_btn");
-  if (pwdField.type == "password") {
-    if (pwdField.value != "" && !(await login())) return;
-    pwdField.removeAttribute("type");
-    showpwdButton.hidden = true;
-    hidepwdButton.hidden = false;
-    focusTarget = hidepwdButton;
-  } else {
-    pwdField.setAttribute("type", "password");
-    showpwdButton.hidden = false;
-    hidepwdButton.hidden = true;
-    focusTarget = showpwdButton;
-  }
+function setPasswordVisible(visible) {
+  if (visible) $("password_text").removeAttribute("type");
+  else $("password_text").setAttribute("type", "password");
+  $("showPassword_btn").hidden = visible || !LoginOperations.canRevealPasswords();
+  $("hidePassword_btn").hidden = !visible;
+}
 
-  window.setTimeout(() => { focusTarget.focus(); }, 1);
+async function togglePasswordView () {
+  const field = $("password_text");
+  const show = field.type == "password";
+  if (show && (!LoginOperations.canRevealPasswords() || ((haveOldSignon || field.value) && !(await login())) ||
+               !LoginOperations.canRevealPasswords())) return setPasswordVisible(false);
+  setPasswordVisible(show);
+  window.setTimeout(() => $(show ? "hidePassword_btn" : "showPassword_btn").focus(), 1);
 }
 
 function guessParameters () {
