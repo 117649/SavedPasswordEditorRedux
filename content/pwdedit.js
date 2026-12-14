@@ -30,7 +30,7 @@ const Cc = Components.classes,
       CONKEROR = "{a79fe89b-6662-4ff4-8e88-09950ad4dfde}";
 
 var pwdCurHidden, genStrBundle, peStrBundle, haveOldSignon,
-    oldSignons, editorMode, loginForms, curLoginIdx, oldUsername, oldPassword;
+    oldSignons, editorMode, loginForms, curLoginIdx, guessId, stopGuess;
 
 window.addEventListener(
   "DOMContentLoaded",
@@ -202,45 +202,91 @@ async function togglePasswordView () {
 }
 
 function guessParameters () {
-  // Locate the message manager for the last seen tab
-  var browserMM =
-    Cc["@mozilla.org/appshell/window-mediator;1"]
-    .getService(Ci.nsIWindowMediator).getMostRecentWindow("navigator:browser")
-    .gBrowser.selectedBrowser.messageManager;
-
-  // Save existing username and password in editor
-  oldUsername = $("username_text").value;
-  oldPassword = $("password_text").value;
+  stopGuess?.();
+  if (loginForms) loginForms.length = 0;
+  curLoginIdx = 0;
+  $("prevForm_btn").hidden = $("nextForm_btn").hidden = true;
+  const tabs = Services.wm.getMostRecentWindow("navigator:browser").gBrowser;
+  const browser = tabs.selectedBrowser;
+  const browserMM = browser.messageManager;
+  const page = browser.browsingContext.currentWindowGlobal;
+  const id = guessId = Services.uuid.generateUUID().toString();
+  const reply = "SavedPasswordEditor:loginformsresults" + id;
+  const inputs = ["hostname", "username", "password", "formSubmitURL", "usernameField", "passwordField"].map(key => $(key + "_text"));
+  const initial = inputs.map(field => field.value);
+  const [origin, username, password, submit] = initial;
+  const keepOrigin = haveOldSignon || username || password;
+  const pageChanged = () => id != guessId || window.closed || tabs.selectedBrowser != browser || !page?.isCurrentGlobal ||
+    $("guessFromPage_btn").disabled || inputs.some((field, i) => field.value != initial[i]);
 
   // Ask frame script to find login form(s)
   var resultHandler = {
-    receiveMessage ({ data: aLoginForms }) {
-      browserMM.removeMessageListener(
-        "SavedPasswordEditor:loginformsresults", resultHandler);
+    async receiveMessage ({ data: aLoginForms }) {
+      if (id != guessId) return;
+      stopGuess();
+      if (pageChanged()) return;
+      // Keep saved and manually entered credentials in the editor, not in the form cache.
+      if (keepOrigin) {
+        aLoginForms = aLoginForms.filter(form => form.hostname == origin);
+        for (const form of aLoginForms) form.username = form.password = undefined;
+      }
+      // Local recursion stops at the first cross-origin or out-of-process ancestor.
+      function scannedLocally(bc) {
+        const frame = bc?.currentWindowGlobal;
+        return frame == page || (frame && frame.osPid == page.osPid &&
+          frame.documentPrincipal?.equals(page.documentPrincipal) && scannedLocally(bc.parent));
+      }
+      const frames = browser.browsingContext.getAllBrowsingContextsInSubtree().filter(bc => !scannedLocally(bc))
+        .map(bc => bc.currentWindowGlobal).filter(frame => frame?.documentPrincipal?.isContentPrincipal &&
+          ["https", "http"].includes(frame.documentURI?.scheme) && (!keepOrigin || frame.documentPrincipal.originNoSuffix == origin));
+      const results = await Promise.allSettled(frames.map(async frame => frame.getActor("SavedPasswordEditor").sendQuery("FieldNames")));
+      if (pageChanged()) return;
 
-      if (aLoginForms.length == 0) {
+      for (const [i, { value }] of results.entries()) {
+        if (!frames[i].isCurrentGlobal || !Array.isArray(value)) continue;
+        const hostname = frames[i].documentPrincipal.originNoSuffix;
+        for (const fields of value) {
+          if (typeof fields?.usernameField != "string" || typeof fields.passwordField != "string" ||
+              !(fields.usernameField || fields.passwordField)) continue;
+          const action = fields.formActionOrigin;
+          if (action !== undefined && (typeof action != "string" || !/^https?:\/\//.test(action) ||
+              !URL.canParse(action) || new URL(action).origin != action)) continue;
+          const form = {
+            hostname, formSubmitURL: (hostname == origin && submit) || action || hostname,
+            usernameField: fields.usernameField, passwordField: fields.passwordField,
+          };
+          if (!keepOrigin) form.username = form.password = "";
+          aLoginForms.push(form);
+        }
+      }
+
+      loginForms = aLoginForms;
+      curLoginIdx = 0;
+      $("prevForm_btn").hidden = $("nextForm_btn").hidden = loginForms.length < 2;
+      if (!loginForms.length) {
         Services.prompt.
           alert(window, genStrBundle.getString("error"),
                 peStrBundle.getString("nologinform"));
         return;
       }
 
-      if (aLoginForms.length > 1) {
-        $("prevForm_btn").hidden = false;
-        $("nextForm_btn").hidden = false;
-      } else {
-        $("prevForm_btn").hidden = true;
-        $("nextForm_btn").hidden = true;
-      }
-
-      loginForms = aLoginForms;
       _fillFromForm(0);
     },
   };
 
-  browserMM.addMessageListener(
-    "SavedPasswordEditor:loginformsresults", resultHandler);
-  browserMM.sendAsyncMessage("SavedPasswordEditor:scanforloginforms");
+  stopGuess = () => {
+    browserMM.removeMessageListener(reply, resultHandler);
+    window.removeEventListener("unload", stopGuess);
+    stopGuess = null;
+  };
+  window.addEventListener("unload", stopGuess);
+  browserMM.addMessageListener(reply, resultHandler);
+  try {
+    browserMM.sendAsyncMessage("SavedPasswordEditor:scanforloginforms", id);
+  } catch (error) {
+    stopGuess();
+    throw error;
+  }
 }
 
 function _fillFromForm (aIdx) {
@@ -250,10 +296,8 @@ function _fillFromForm (aIdx) {
   $("formSubmitURL_text").value = loginForm.formSubmitURL;
   $("usernameField_text").value = loginForm.usernameField;
   $("passwordField_text").value = loginForm.passwordField;
-  if (loginForm.password == "") {
-    $("username_text").value = oldUsername;
-    $("password_text").value = oldPassword;
-  } else {
+  if (!LoginOperations.canRevealPasswords() || loginForm.password) setPasswordVisible(false);
+  if (loginForm.password !== undefined) {
     $("username_text").value = loginForm.username;
     $("password_text").value = loginForm.password;
   }

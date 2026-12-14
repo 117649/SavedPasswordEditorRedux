@@ -143,6 +143,15 @@ async function startup(data, reason) {
     chromeManifest = new ChromeManifest(() => man, options);
     await chromeManifest.parse();
 
+    ChromeUtils.registerWindowActor("SavedPasswordEditor", {
+      allFrames: true,
+      safeForUntrustedWebProcess: true,
+      matches: ["https://*/*", "http://*/*"],
+      remoteTypes: ["web"],
+      messageManagerGroups: ["browsers"],
+      child: { esModuleURI: `chrome://savedpasswordeditor/content/SavedPasswordEditor-frame.mjs?${cacheToken}` },
+    });
+
     frameScript = "data:application/javascript," + encodeURIComponent(`
 {
 const uri = "chrome://savedpasswordeditor/content/SavedPasswordEditor-frame.mjs";
@@ -172,6 +181,7 @@ Services.scriptloader.loadSubScript("chrome://savedpasswordeditor/content/frame-
 }
 
 async function shutdown(data, reason) {
+  if (frameScript) ChromeUtils.unregisterWindowActor("SavedPasswordEditor");
   if (reason === ADDON_UPGRADE || reason === ADDON_DOWNGRADE) {
     if (observing) {
       Services.obs.removeObserver(documentObserver, "chrome-document-loaded");
