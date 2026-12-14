@@ -33,6 +33,7 @@ let signonsTree;
 let signonReloadDisplay = {
   changes: [],
   loading: null,
+  failed: false,
   reload: false,
   timer: null,
   observe(subject, topic, data) {
@@ -263,7 +264,7 @@ function SortTree(column, ascending) {
   signonsTree.invalidate();
 }
 
-function LoadSignons() {
+function LoadSignons(retries = 2) {
   if (signonReloadDisplay.loading) return signonReloadDisplay.loading;
   window.clearTimeout(signonReloadDisplay.timer);
   signonReloadDisplay.timer = null;
@@ -272,10 +273,27 @@ function LoadSignons() {
     do {
       signonReloadDisplay.reload = false;
       signonReloadDisplay.changes.length = 0;
-      try { logins = await Services.logins.getAllLogins(); } catch (e) { logins = []; }
+      try {
+        logins = await Promise.resolve().then(() => Services.logins.getAllLogins());
+      } catch (error) {
+        logins = null;
+        if (!window.closed && retries > 0 && error?.result !== Components.results.NS_ERROR_ABORT) {
+          signonReloadDisplay.timer = window.setTimeout(() => LoadSignons(retries - 1), 1000);
+        } else {
+          console.error(error);
+        }
+        break;
+      }
     } while (signonReloadDisplay.reload && !window.closed);
     signonReloadDisplay.loading = null;
-    if (!window.closed) RefreshSignons(logins);
+    if (!window.closed) {
+      signonReloadDisplay.failed = !logins;
+      if (!logins) {
+        signonReloadDisplay.changes.length = 0;
+        signonReloadDisplay.reload = true;
+      }
+      RefreshSignons(logins || []);
+    }
   })();
 }
 
@@ -289,7 +307,7 @@ function RefreshSignons(logins = null, preserveSelection = true) {
     logins.forEach(login => login.QueryInterface(Ci.nsILoginMetaInfo));
     signonState.replace(logins);
   }
-  if (!signonReloadDisplay.loading) {
+  if (!signonReloadDisplay.loading && !signonReloadDisplay.reload) {
     for (let change of signonReloadDisplay.changes) signonState.update(...change);
     signonReloadDisplay.changes.length = 0;
   }
@@ -319,13 +337,25 @@ function RefreshSignons(logins = null, preserveSelection = true) {
   }
   signonsTree.invalidate();
   SignonSelected();
+  if (logins) SelectCurrentSite();
   removeAllButton.disabled = !signonsTreeView.rowCount;
   togglePasswordsButton.disabled = !signonState.logins.length;
-  signonsIntro.textContent = filterField.value ? "The following logins match your search:" :
+  signonsIntro.textContent = signonReloadDisplay.failed ? "Saved logins could not be loaded." :
+    filterField.value ? "The following logins match your search:" :
     "Logins for the following sites are stored on your computer";
   removeAllButton.label = filterField.value ? "Remove All Shown" : "Remove All";
   removeAllButton.accessKey = "A";
   Services.obs.notifyObservers(null, "passwordmgr-dialog-updated");
+}
+
+function SelectCurrentSite() {
+  if (!signonReloadDisplay.site || signonReloadDisplay.loading || signonReloadDisplay.failed) return;
+  const index = GetVisibleLogins().findIndex(login => login.origin == signonReloadDisplay.site);
+  signonReloadDisplay.site = null;
+  if (index >= 0 && !signonsTreeView.selection.count) {
+    signonsTreeView.selection.select(index);
+    signonsTree.ensureRowIsVisible(index);
+  }
 }
 
 function GetVisibleLogins() { return signonState.visible; }
@@ -536,20 +566,23 @@ function FilterPasswords() {
   RefreshSignons(null, false);
 }
 
-function CopyCurrentCell(column) {
+function CopyLoginField(field) {
   let clipboard = Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper);
-  clipboard.copyString(signonsTreeView.getCellText(signonsTree.currentIndex, { id: column }));
+  const login = GetVisibleLogins()[signonsTree.currentIndex];
+  if (login) clipboard.copyString(login[field]);
 }
 
-function CopySiteUrl() { CopyCurrentCell("siteCol"); }
+function CopySiteUrl() { CopyLoginField("origin"); }
 
 async function CopyPassword() {
+  const login = GetVisibleLogins()[signonsTree.currentIndex];
   // Don't copy passwords if we aren't already showing the passwords & a master
   // password hasn't been entered.
   if (!showingPasswords && !(await masterPasswordLogin())) {
     return;
   }
-  CopyCurrentCell("passwordCol");
+  if (!login || window.closed || login !== GetVisibleLogins()[signonsTree.currentIndex]) return;
+  CopyLoginField("password");
   Services.obs.notifyObservers(
     null,
     "weave:telemetry:histogram",
@@ -558,7 +591,7 @@ async function CopyPassword() {
 }
 
 function CopyUsername() {
-  CopyCurrentCell("userCol");
+  CopyLoginField("username");
   Services.obs.notifyObservers(
     null,
     "weave:telemetry:histogram",
@@ -576,9 +609,8 @@ function EditCellInSelectedRow(columnName) {
 }
 
 function LaunchSiteUrl() {
-  let row = signonsTree.currentIndex;
-  let url = signonsTreeView.getCellText(row, { id: "siteCol" });
-  window.openWebLinkIn(url, "tab");
+  const login = GetVisibleLogins()[signonsTree.currentIndex];
+  if (login) window.openWebLinkIn(login.origin, "tab");
 }
 
 function UpdateContextMenu() {

@@ -79,24 +79,13 @@ window.addEventListener(
       let wm = Components.classes["@mozilla.org/appshell/window-mediator;1"].
         getService(Components.interfaces.nsIWindowMediator);
       let brWin = wm.getMostRecentWindow("navigator:browser");
-      let browser = brWin.gBrowser.selectedBrowser;
-
       if (brWin) {
+        let browser = brWin.gBrowser.selectedBrowser;
         let returnHandler = ({ data: hostname }) => {
           browser.messageManager.removeMessageListener(
             "SavedPasswordEditor:returnlocation", returnHandler);
-          let col = getColumnByName("origin");
-
-          for (let i = 0; i < spEditor.signonsTree._view.rowCount; i++)
-            if (spEditor.signonsTree._view.getCellText(i, { id: col.id })
-              == hostname) {
-              spEditor.signonsTree.view.selection.select(i);
-              setTimeout(
-                () => {
-                  spEditor.signonsTree.ensureRowIsVisible(i);
-                }, 0);
-              break;
-            }
+          signonReloadDisplay.site = hostname;
+          SelectCurrentSite();
         };
 
         browser.messageManager.addMessageListener(
