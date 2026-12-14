@@ -62,9 +62,6 @@ function showAlert (aMsg) {
 }
 
 export var SavedPasswordEditor = {
-  _deleting: false,
-  _signonMap: {},
-
   openSavedPasswords: function () {
     var spWin = Cc["@mozilla.org/appshell/window-mediator;1"].
                   getService(Ci.nsIWindowMediator).
@@ -115,109 +112,83 @@ export var SavedPasswordEditor = {
     }
   },
 
-  _handleDisambigSelection: async function (aEvt) {
-    var spe = SavedPasswordEditor, target = aEvt.target, window = target.ownerDocument.defaultView;
-
-    if (spe._deleting) {
-      try {
-        await LoginOperations.remove(spe._signonMap[target.label]);
-        showAlert(lazy.genStrBundle.GetStringFromName("logininfodeleted"));
-      } catch (e) {
-        Services.prompt.alert(
-          window,
-          lazy.genStrBundle.GetStringFromName("error"),
-          lazy.genStrBundle.formatStringFromName("failed", [e.message], 1));
-      }
-    } else {
-      LoginEditor.open(window, { action: "edit", logins: [spe._signonMap[target.label]],
-        onAccept: spe._finishEdit.bind(null, spe._signonMap[target.label]) });
-    }
-
-    spe._deleting = false;
-  },
-
-  _showDisambig: function (aWindow, aSignons, position) {
+  _showDisambig(aWindow, aSignons, position, choose) {
     var dp = el(aWindow, "savedpasswordeditor-disambig-popup");
+    const request = dp._speChoice;
     while (dp.hasChildNodes()) dp.removeChild(dp.firstChild);
-
-    this._signonMap = {};
-    for (let signon of aSignons) {
-      this._signonMap[signon.username] = signon;
+    for (const signon of aSignons) {
       let mi = aWindow.document.createXULElement("menuitem");
       mi.setAttribute("label", signon.username);
+      mi.addEventListener("command", () => {
+        request.abort();
+        choose(signon);
+      }, { signal: request.signal });
       dp.appendChild(mi);
     }
-
-    dp.addEventListener("command", this._handleDisambigSelection, false);
-    var spe = this;
-    dp.addEventListener(
-      "popuphidden",
-      function _phHandler () {
-        dp.removeEventListener("command", spe._handleDisambigSelection, false);
-        dp.removeEventListener("popuphidden", _phHandler, false);
-      },
-      false);
+    dp.addEventListener("popuphidden", () => request.abort(), { once: true, signal: request.signal });
 
     var { x, y } = position || el(aWindow, "contentAreaContextMenu").getOuterScreenRect();
-    aWindow.setTimeout(
-      function () { dp.openPopupAtScreen(x, y, true); }, 1);
+    aWindow.setTimeout(() => { if (!request.signal.aborted) dp.openPopupAtScreen(x, y, true); }, 1);
   },
 
-  editLoginInfo: async function (aWindow) {
-    var loginInfo = this.curInfo;
-    this.curInfo = null;
-    var signons = await LoginOperations.findForForm(loginInfo);
-    this._deleting = false;
-
-    if (signons.length == 0) {
-      Services.prompt.alert(
-        aWindow,
-        lazy.genStrBundle.GetStringFromName("error"),
-        lazy.genStrBundle.GetStringFromName("nologinstoedit"));
-    } else if (signons.length == 1) {
-      LoginEditor.open(aWindow, { action: "edit", logins: [signons[0]], onAccept: this._finishEdit.bind(null, signons[0]) });
-    } else
-      this._showDisambig(aWindow, signons, loginInfo.popupPosition);
+  _editLogin(aWindow, signon) {
+    LoginEditor.open(aWindow, { action: "edit", logins: [signon], onAccept: this._finishEdit.bind(null, signon) });
   },
 
-  deleteLoginInfo: async function (aWindow) {
-    var loginInfo = this.curInfo;
+  editLoginInfo(aWindow) {
+    return this._chooseLogin(aWindow, false);
+  },
+
+  deleteLoginInfo(aWindow) {
+    return this._chooseLogin(aWindow, true);
+  },
+
+  async _chooseLogin(aWindow, deleting) {
+    const loginInfo = this.curInfo;
     this.curInfo = null;
-    var signons = await LoginOperations.findForForm(loginInfo);
-    this._deleting = true;
+    const dp = el(aWindow, "savedpasswordeditor-disambig-popup");
+    dp._speChoice?.abort();
+    const request = dp._speChoice = new aWindow.AbortController();
+    let signons;
+    try {
+      signons = await LoginOperations.findForForm(loginInfo);
+    } catch (error) {
+      if (request.signal.aborted || error?.result === Components.results.NS_ERROR_ABORT) return;
+      Services.prompt.alert(aWindow, lazy.genStrBundle.GetStringFromName("error"),
+        lazy.genStrBundle.formatStringFromName("failed", [error?.name || "Error"], 1));
+      return;
+    }
+    if (request.signal.aborted) return;
+    if (!signons.length) {
+      Services.prompt.alert(aWindow, lazy.genStrBundle.GetStringFromName("error"),
+        lazy.genStrBundle.GetStringFromName(deleting ? "nologinstodelete" : "nologinstoedit"));
+      return;
+    }
+    const choose = (deleting ? this._deleteLogin : this._editLogin).bind(this, aWindow);
+    if (signons.length > 1) this._showDisambig(aWindow, signons, loginInfo.popupPosition, choose);
+    else if (deleting) await choose(signons[0]);
+    else choose(signons[0]);
+  },
 
-    if (signons.length == 0) {
-      Services.prompt.alert(
-        aWindow,
-        lazy.genStrBundle.GetStringFromName("error"),
-        lazy.genStrBundle.GetStringFromName("nologinstodelete"));
-    } else if (signons.length == 1) {
-      try {
-        let res;
-        if (lazy.prefs.getBoolPref("confirm_ctxmenu_delete")) {
-          let cs = { value: false };
-          res = Services.prompt.confirmEx(
-            aWindow, lazy.genStrBundle.GetStringFromName("deletinglogininfo"),
-            lazy.genStrBundle.GetStringFromName("deletingareyousure"),
-            Services.prompt.STD_YES_NO_BUTTONS | Services.prompt.BUTTON_POS_1_DEFAULT
-            | Services.prompt.BUTTON_DELAY_ENABLE, null, null, null,
-            lazy.genStrBundle.GetStringFromName("deletingdontask"), cs);
-          if (res == 0 && cs.value)
-            lazy.prefs.setBoolPref("confirm_ctxmenu_delete", false);
-        } else
-          res = 0;
-
-        if (res == 0) {
-          await LoginOperations.remove(signons[0]);
-          showAlert(lazy.genStrBundle.GetStringFromName("logininfodeleted"));
-        }
-      } catch (e) {
-        Services.prompt.alert(
-          aWindow,
-          lazy.genStrBundle.GetStringFromName("error"),
-          lazy.genStrBundle.formatStringFromName("failed", [e.message], 1));
+  async _deleteLogin(aWindow, signon) {
+    try {
+      if (lazy.prefs.getBoolPref("confirm_ctxmenu_delete")) {
+        let cs = { value: false };
+        if (Services.prompt.confirmEx(
+          aWindow, lazy.genStrBundle.GetStringFromName("deletinglogininfo"),
+          lazy.genStrBundle.GetStringFromName("deletingareyousure"),
+          Services.prompt.STD_YES_NO_BUTTONS | Services.prompt.BUTTON_POS_1_DEFAULT
+          | Services.prompt.BUTTON_DELAY_ENABLE, null, null, null,
+          lazy.genStrBundle.GetStringFromName("deletingdontask"), cs) != 0) return;
+        if (cs.value) lazy.prefs.setBoolPref("confirm_ctxmenu_delete", false);
       }
-    } else
-      this._showDisambig(aWindow, signons, loginInfo.popupPosition);
+      await LoginOperations.remove(signon);
+      showAlert(lazy.genStrBundle.GetStringFromName("logininfodeleted"));
+    } catch (e) {
+      Services.prompt.alert(
+        aWindow,
+        lazy.genStrBundle.GetStringFromName("error"),
+        lazy.genStrBundle.formatStringFromName("failed", [e.message], 1));
+    }
   },
 };

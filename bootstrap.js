@@ -40,12 +40,12 @@ async function loadWindow(window) {
   window.SavedPasswordEditorRuntime = cacheToken;
   const overlay = Overlays.load(chromeManifest, window);
   window.Overlay = overlay;
-  window.SavedPasswordEditor = SavedPasswordEditor;
+  const editor = window.SavedPasswordEditor = Object.create(SavedPasswordEditor);
   overlays.set(window, overlay);
   overlay.addCleanup(() => {
     overlays.delete(window);
     if (window.Overlay == overlay) delete window.Overlay;
-    if (window.SavedPasswordEditor == SavedPasswordEditor) delete window.SavedPasswordEditor;
+    if (window.SavedPasswordEditor == editor) delete window.SavedPasswordEditor;
     if (window.SavedPasswordEditorRuntime == cacheToken) { delete window.SavedPasswordEditorRuntime; }
   });
   try { await overlay.ready; } catch (ex) {
