@@ -99,7 +99,7 @@ window.addEventListener(
 
       if (haveAnnotatedLogin)
         $("formSubmitURL_lbl").disabled = $("formSubmitURL_text").disabled =
-          true;
+          $("guessFromPage_btn").disabled = true;
       if (haveWebLogin)
         $("httpRealm_lbl").disabled = $("httpRealm_text").disabled =
           true;
